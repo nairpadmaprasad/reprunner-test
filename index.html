@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>RepRunner - MediaPipe Pose Counter</title>
+  <title>RepRunner - MediaPipe Pose Counter & Recorder</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -15,6 +15,7 @@
       align-items: center;
       min-height: 100vh;
       overflow-x: hidden;
+      padding-bottom: 24px;
     }
     header {
       width: 100%;
@@ -42,10 +43,7 @@
       height: 100%;
       object-fit: cover;
     }
-    /* Mirror front camera for natural feel */
-    video.mirror, canvas.mirror {
-      transform: scaleX(-1);
-    }
+    video.mirror, canvas.mirror { transform: scaleX(-1); }
     .hud {
       position: absolute;
       top: 12px;
@@ -64,42 +62,99 @@
     }
     .badge .label { font-size: 11px; color: #94a3b8; text-transform: uppercase; }
     .badge .value { font-size: 24px; font-weight: 700; color: #38bdf8; }
-    .controls {
+    .rec-indicator {
+      position: absolute;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(220, 38, 38, 0.9);
+      color: #fff;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      display: none;
+    }
+    .rec-indicator.active { display: block; }
+    .panel {
       width: 100%;
       max-width: 480px;
-      padding: 14px;
+      padding: 12px 14px 0;
       display: flex;
+      flex-direction: column;
       gap: 10px;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
       flex-wrap: wrap;
-      justify-content: center;
+      align-items: center;
+    }
+    button, select, input {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid #334155;
+    }
+    select, input {
+      background: #1e293b;
+      color: #f8fafc;
+      flex: 1;
+      min-width: 140px;
     }
     button {
       flex: 1;
-      min-width: 120px;
-      padding: 12px;
+      min-width: 100px;
       border: none;
-      border-radius: 10px;
-      font-size: 15px;
-      font-weight: 600;
       cursor: pointer;
       background: #38bdf8;
       color: #0f172a;
     }
     button.secondary { background: #334155; color: #f8fafc; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.record { background: #ef4444; color: #fff; }
+    button.record.recording { background: #f59e0b; color: #0f172a; }
+    button.danger { background: #7f1d1d; color: #fecaca; flex: 0 0 auto; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-title { font-size: 12px; text-transform: uppercase; color: #94a3b8; font-weight: 700; }
     #status {
       width: 100%;
       max-width: 480px;
-      padding: 0 14px 14px;
+      padding: 10px 14px 0;
       text-align: center;
       font-size: 13px;
       color: #cbd5e1;
+    }
+    #exportBox {
+      width: 100%;
+      min-height: 110px;
+      background: #0f172a;
+      color: #7dd3fc;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      display: none;
+    }
+    .meta {
+      font-size: 12px;
+      color: #94a3b8;
     }
   </style>
 </head>
 <body>
   <header>
-    <span>Squat Rep Counter</span>
+    <span id="headerTitle">RepRunner Counter</span>
     <span id="stateTag" style="color:#4ade80;">READY</span>
   </header>
 
@@ -112,17 +167,43 @@
         <div class="value" id="repCount">0</div>
       </div>
       <div class="badge" style="text-align:right;">
-        <div class="label">Knee Angle</div>
+        <div class="label" id="jointLabel">Knee Angle</div>
         <div class="value" id="angleVal">--°</div>
       </div>
     </div>
+    <div class="rec-indicator" id="recIndicator">● RECORDING POSE...</div>
   </div>
 
-  <div class="controls">
-    <button id="startBtn">Start Camera</button>
-    <button id="switchBtn" class="secondary" disabled>Switch Cam</button>
-    <button id="resetBtn" class="secondary">Reset</button>
+  <div class="panel">
+    <div class="row">
+      <button id="startBtn">Start Camera</button>
+      <button id="switchBtn" class="secondary" disabled>Switch Cam</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Active Exercise</div>
+      <div class="row">
+        <select id="exerciseSelect"></select>
+        <button id="deleteBtn" class="danger" title="Delete custom exercise" disabled>Del</button>
+      </div>
+      <div class="meta" id="exerciseMeta"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Record New Standard Exercise</div>
+      <div class="row">
+        <input id="newExerciseName" type="text" placeholder="Exercise name (e.g., Push-Up)" />
+        <button id="recordBtn" class="record" disabled>Record</button>
+      </div>
+      <div class="meta">Tap Record, perform 2–3 slow clean reps, then tap Stop &amp; Save.</div>
+      <div class="row">
+        <button id="exportBtn" class="secondary">Export JSON</button>
+      </div>
+      <textarea id="exportBox" readonly></textarea>
+    </div>
   </div>
+
   <div id="status">Loading MediaPipe Pose Landmarker...</div>
 
   <script type="module">
@@ -132,43 +213,248 @@
       DrawingUtils
     } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 
+    const STORAGE_KEY = "reprunner_custom_exercises_v1";
+
+    // Joint triplets [A, B(vertex), C] for Left and Right sides
+    const JOINT_DEFS = {
+      knee:     { label: "Knee",     left: [23, 25, 27], right: [24, 26, 28] },
+      hip:      { label: "Hip",      left: [11, 23, 25], right: [12, 24, 26] },
+      elbow:    { label: "Elbow",    left: [11, 13, 15], right: [12, 14, 16] },
+      shoulder: { label: "Shoulder", left: [13, 11, 23], right: [14, 12, 24] }
+    };
+
+    const BUILTIN_EXERCISES = [
+      {
+        name: "Squat (Default)",
+        primaryJoint: "knee",
+        side: "auto",
+        landmarks: [23, 25, 27],
+        downThreshold: 100,
+        upThreshold: 160,
+        debounceFrames: 3,
+        emaAlpha: 0.3,
+        builtIn: true
+      }
+    ];
+
+    // DOM elements
     const video = document.getElementById("webcam");
     const canvas = document.getElementById("overlay");
     const ctx = canvas.getContext("2d");
     const statusEl = document.getElementById("status");
     const repEl = document.getElementById("repCount");
     const angleEl = document.getElementById("angleVal");
+    const jointLabelEl = document.getElementById("jointLabel");
     const stateTag = document.getElementById("stateTag");
     const startBtn = document.getElementById("startBtn");
     const switchBtn = document.getElementById("switchBtn");
     const resetBtn = document.getElementById("resetBtn");
+    const exerciseSelect = document.getElementById("exerciseSelect");
+    const exerciseMeta = document.getElementById("exerciseMeta");
+    const deleteBtn = document.getElementById("deleteBtn");
+    const newExerciseName = document.getElementById("newExerciseName");
+    const recordBtn = document.getElementById("recordBtn");
+    const recIndicator = document.getElementById("recIndicator");
+    const exportBtn = document.getElementById("exportBtn");
+    const exportBox = document.getElementById("exportBox");
 
     let poseLandmarker = null;
     let currentStream = null;
-    let facingMode = "user"; // "user" = front cam, "environment" = back cam
+    let facingMode = "user";
     let running = false;
     let lastVideoTime = -1;
 
-    // --- Rep Counter State Machine Config ---
+    // Exercise state
+    let exercises = [];
+    let activeExercise = null;
     const MIN_VISIBILITY = 0.6;
-    const EMA_ALPHA = 0.3;          // Smoothing factor (0.2–0.4 works well)
-    const DOWN_THRESHOLD = 100;     // Angle <= 100° enters DOWN state
-    const UP_THRESHOLD = 160;       // Angle >= 160° completes rep
-    const DEBOUNCE_FRAMES = 3;      // Consecutive frames required to confirm state
 
+    // Rep counter state
     let smoothedAngle = null;
-    let stage = "UP";               // "UP" or "DOWN"
+    let stage = "UP";
     let reps = 0;
     let downFrames = 0;
     let upFrames = 0;
 
-    // 2D angle calculation at vertex B (A-B-C)
+    // Recording state
+    let isRecording = false;
+    let recSamples = { knee: [], hip: [], elbow: [], shoulder: [] };
+
+    function loadExercises() {
+      let saved = [];
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        if (!Array.isArray(saved)) saved = [];
+      } catch {
+        saved = [];
+      }
+      exercises = [...BUILTIN_EXERCISES, ...saved];
+      renderExerciseOptions(activeExercise?.name || BUILTIN_EXERCISES[0].name);
+    }
+
+    function saveCustomExercises() {
+      const custom = exercises.filter((e) => !e.builtIn);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(custom));
+    }
+
+    function renderExerciseOptions(selectedName) {
+      exerciseSelect.innerHTML = "";
+      exercises.forEach((ex, idx) => {
+        const opt = document.createElement("option");
+        opt.value = idx;
+        opt.textContent = ex.builtIn ? ex.name : `${ex.name} ★`;
+        exerciseSelect.appendChild(opt);
+      });
+      const targetIdx = Math.max(0, exercises.findIndex((e) => e.name === selectedName));
+      exerciseSelect.value = String(targetIdx);
+      setActiveExercise(exercises[targetIdx]);
+    }
+
+    function setActiveExercise(ex) {
+      activeExercise = ex;
+      jointLabelEl.textContent = `${JOINT_DEFS[ex.primaryJoint].label} Angle`;
+      exerciseMeta.textContent =
+        `Joint: ${ex.primaryJoint} | DOWN ≤ ${ex.downThreshold}° | UP ≥ ${ex.upThreshold}°`;
+      deleteBtn.disabled = !!ex.builtIn;
+      resetCounter();
+    }
+
+    function resetCounter() {
+      reps = 0;
+      stage = "UP";
+      smoothedAngle = null;
+      downFrames = 0;
+      upFrames = 0;
+      repEl.textContent = "0";
+      angleEl.textContent = "--°";
+      stateTag.textContent = "READY";
+      stateTag.style.color = "#4ade80";
+    }
+
     function calcAngle(a, b, c) {
       const radians =
         Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
       let deg = Math.abs((radians * 180.0) / Math.PI);
       if (deg > 180.0) deg = 360.0 - deg;
       return deg;
+    }
+
+    function getJointAngle(lm, jointKey) {
+      const def = JOINT_DEFS[jointKey];
+      const [la, lb, lc] = def.left;
+      const [ra, rb, rc] = def.right;
+      const leftVis = Math.min(lm[la].visibility, lm[lb].visibility, lm[lc].visibility);
+      const rightVis = Math.min(lm[ra].visibility, lm[rb].visibility, lm[rc].visibility);
+
+      if (leftVis < MIN_VISIBILITY && rightVis < MIN_VISIBILITY) return null;
+      const [iA, iB, iC] = leftVis >= rightVis ? def.left : def.right;
+      return calcAngle(lm[iA], lm[iB], lm[iC]);
+    }
+
+    function updateRepLogic(rawAngle) {
+      const alpha = activeExercise.emaAlpha ?? 0.3;
+      const downT = activeExercise.downThreshold;
+      const upT = activeExercise.upThreshold;
+      const debounce = activeExercise.debounceFrames ?? 3;
+
+      smoothedAngle =
+        smoothedAngle === null ? rawAngle : alpha * rawAngle + (1 - alpha) * smoothedAngle;
+      angleEl.textContent = `${Math.round(smoothedAngle)}°`;
+
+      if (stage === "UP") {
+        if (smoothedAngle <= downT) {
+          downFrames++;
+          if (downFrames >= debounce) {
+            stage = "DOWN";
+            downFrames = 0;
+            stateTag.textContent = "DOWN";
+            stateTag.style.color = "#facc15";
+          }
+        } else {
+          downFrames = 0;
+        }
+      } else if (stage === "DOWN") {
+        if (smoothedAngle >= upT) {
+          upFrames++;
+          if (upFrames >= debounce) {
+            stage = "UP";
+            upFrames = 0;
+            reps++;
+            repEl.textContent = reps;
+            stateTag.textContent = "UP";
+            stateTag.style.color = "#4ade80";
+          }
+        } else {
+          upFrames = 0;
+        }
+      }
+    }
+
+    function finalizeRecording() {
+      isRecording = false;
+      recIndicator.classList.remove("active");
+      recordBtn.classList.remove("recording");
+      recordBtn.textContent = "Record";
+
+      let bestJoint = null;
+      let bestRange = 0;
+      let bestMin = 0;
+      let bestMax = 0;
+
+      for (const key of Object.keys(JOINT_DEFS)) {
+        const arr = recSamples[key];
+        if (arr.length < 15) continue;
+        const sorted = [...arr].sort((a, b) => a - b);
+        // Use 5th and 95th percentiles to ignore outlier glitches
+        const p5 = sorted[Math.floor(sorted.length * 0.05)];
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        const range = p95 - p5;
+        if (range > bestRange) {
+          bestRange = range;
+          bestJoint = key;
+          bestMin = p5;
+          bestMax = p95;
+        }
+      }
+
+      if (!bestJoint || bestRange < 20) {
+        statusEl.textContent =
+          "Not enough motion detected. Step back, keep body visible, and record 2–3 full reps.";
+        return;
+      }
+
+      // Add a 15% buffer inside min/max for reliable hysteresis thresholds
+      const buffer = Math.round(bestRange * 0.15);
+      const downThreshold = Math.round(bestMin + buffer);
+      const upThreshold = Math.round(bestMax - buffer);
+
+      const rawName = newExerciseName.value.trim();
+      const name = rawName || `Custom ${JOINT_DEFS[bestJoint].label} Move`;
+
+      const newEx = {
+        name,
+        primaryJoint: bestJoint,
+        side: "auto",
+        landmarks: JOINT_DEFS[bestJoint].left,
+        downThreshold,
+        upThreshold,
+        debounceFrames: 3,
+        emaAlpha: 0.3,
+        builtIn: false
+      };
+
+      const existingIdx = exercises.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
+      if (existingIdx >= 0 && !exercises[existingIdx].builtIn) {
+        exercises[existingIdx] = newEx;
+      } else {
+        exercises.push(newEx);
+      }
+
+      saveCustomExercises();
+      newExerciseName.value = "";
+      renderExerciseOptions(newEx.name);
+      statusEl.textContent =
+        `Saved "${name}" (${bestJoint}, range ${Math.round(bestMin)}°–${Math.round(bestMax)}°). Ready to count!`;
     }
 
     async function initModel() {
@@ -210,50 +496,13 @@
           canvas.height = video.videoHeight;
           running = true;
           switchBtn.disabled = false;
+          recordBtn.disabled = false;
           startBtn.textContent = "Camera Active";
-          statusEl.textContent = "Step back so your hip, knee & ankle are visible.";
+          statusEl.textContent = "Select an exercise or record a new movement.";
           requestAnimationFrame(predictLoop);
         };
       } catch (err) {
         statusEl.textContent = "Camera error: " + err.message + " (Ensure HTTPS is used!)";
-      }
-    }
-
-    function updateRepLogic(angle) {
-      // EMA smoothing
-      smoothedAngle =
-        smoothedAngle === null
-          ? angle
-          : EMA_ALPHA * angle + (1 - EMA_ALPHA) * smoothedAngle;
-
-      angleEl.textContent = `${Math.round(smoothedAngle)}°`;
-
-      if (stage === "UP") {
-        if (smoothedAngle <= DOWN_THRESHOLD) {
-          downFrames++;
-          if (downFrames >= DEBOUNCE_FRAMES) {
-            stage = "DOWN";
-            downFrames = 0;
-            stateTag.textContent = "DOWN";
-            stateTag.style.color = "#facc15";
-          }
-        } else {
-          downFrames = 0;
-        }
-      } else if (stage === "DOWN") {
-        if (smoothedAngle >= UP_THRESHOLD) {
-          upFrames++;
-          if (upFrames >= DEBOUNCE_FRAMES) {
-            stage = "UP";
-            upFrames = 0;
-            reps++;
-            repEl.textContent = reps;
-            stateTag.textContent = "UP";
-            stateTag.style.color = "#4ade80";
-          }
-        } else {
-          upFrames = 0;
-        }
       }
     }
 
@@ -270,27 +519,22 @@
         if (result.landmarks && result.landmarks.length > 0) {
           const lm = result.landmarks[0];
 
-          // Draw skeleton
           drawingUtils.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, {
-            color: "#38bdf8",
+            color: isRecording ? "#f87171" : "#38bdf8",
             lineWidth: 3
           });
-          drawingUtils.drawLandmarks(lm, {
-            color: "#f8fafc",
-            radius: 4
-          });
+          drawingUtils.drawLandmarks(lm, { color: "#f8fafc", radius: 4 });
 
-          // Pick the more visible side (Left: 23-25-27, Right: 24-26-28)
-          const leftVis = Math.min(lm[23].visibility, lm[25].visibility, lm[27].visibility);
-          const rightVis = Math.min(lm[24].visibility, lm[26].visibility, lm[28].visibility);
+          if (isRecording) {
+            for (const key of Object.keys(JOINT_DEFS)) {
+              const ang = getJointAngle(lm, key);
+              if (ang !== null) recSamples[key].push(ang);
+            }
+          }
 
-          if (leftVis >= MIN_VISIBILITY || rightVis >= MIN_VISIBILITY) {
-            const [hip, knee, ankle] =
-              leftVis >= rightVis
-                ? [lm[23], lm[25], lm[27]]
-                : [lm[24], lm[26], lm[28]];
-            const rawAngle = calcAngle(hip, knee, ankle);
-            updateRepLogic(rawAngle);
+          const activeAng = getJointAngle(lm, activeExercise.primaryJoint);
+          if (activeAng !== null) {
+            updateRepLogic(activeAng);
           } else {
             angleEl.textContent = "--°";
           }
@@ -299,23 +543,50 @@
       requestAnimationFrame(predictLoop);
     }
 
+    // Event listeners
     startBtn.addEventListener("click", startCamera);
     switchBtn.addEventListener("click", () => {
       facingMode = facingMode === "user" ? "environment" : "user";
       startCamera();
     });
-    resetBtn.addEventListener("click", () => {
-      reps = 0;
-      stage = "UP";
-      smoothedAngle = null;
-      downFrames = 0;
-      upFrames = 0;
-      repEl.textContent = "0";
-      angleEl.textContent = "--°";
-      stateTag.textContent = "READY";
-      stateTag.style.color = "#4ade80";
+    resetBtn.addEventListener("click", resetCounter);
+
+    exerciseSelect.addEventListener("change", () => {
+      const idx = Number(exerciseSelect.value);
+      setActiveExercise(exercises[idx]);
     });
 
+    deleteBtn.addEventListener("click", () => {
+      if (!activeExercise || activeExercise.builtIn) return;
+      exercises = exercises.filter((e) => e.name !== activeExercise.name);
+      saveCustomExercises();
+      renderExerciseOptions(BUILTIN_EXERCISES[0].name);
+      statusEl.textContent = "Custom exercise deleted.";
+    });
+
+    recordBtn.addEventListener("click", () => {
+      if (!isRecording) {
+        recSamples = { knee: [], hip: [], elbow: [], shoulder: [] };
+        isRecording = true;
+        recIndicator.classList.add("active");
+        recordBtn.classList.add("recording");
+        recordBtn.textContent = "Stop & Save";
+        statusEl.textContent = "Recording... do 2–3 slow, full reps then tap Stop & Save.";
+      } else {
+        finalizeRecording();
+      }
+    });
+
+    exportBtn.addEventListener("click", () => {
+      const custom = exercises.filter((e) => !e.builtIn);
+      exportBox.style.display = exportBox.style.display === "block" ? "none" : "block";
+      exportBox.value = JSON.stringify(custom.length ? custom : exercises, null, 2);
+      if (exportBox.style.display === "block") {
+        exportBox.select();
+      }
+    });
+
+    loadExercises();
     initModel();
   </script>
 </body>
