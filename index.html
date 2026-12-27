@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>RepRunner - MediaPipe Pose Counter</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    header {
+      width: 100%;
+      padding: 12px 16px;
+      background: #1e293b;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+    }
+    .stage {
+      position: relative;
+      width: 100%;
+      max-width: 480px;
+      aspect-ratio: 3 / 4;
+      background: #000;
+      margin-top: 10px;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    /* Mirror front camera for natural feel */
+    video.mirror, canvas.mirror {
+      transform: scaleX(-1);
+    }
+    .hud {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+    .badge {
+      background: rgba(15, 23, 42, 0.78);
+      padding: 8px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.15);
+      backdrop-filter: blur(4px);
+    }
+    .badge .label { font-size: 11px; color: #94a3b8; text-transform: uppercase; }
+    .badge .value { font-size: 24px; font-weight: 700; color: #38bdf8; }
+    .controls {
+      width: 100%;
+      max-width: 480px;
+      padding: 14px;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    button {
+      flex: 1;
+      min-width: 120px;
+      padding: 12px;
+      border: none;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #38bdf8;
+      color: #0f172a;
+    }
+    button.secondary { background: #334155; color: #f8fafc; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status {
+      width: 100%;
+      max-width: 480px;
+      padding: 0 14px 14px;
+      text-align: center;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span>Squat Rep Counter</span>
+    <span id="stateTag" style="color:#4ade80;">READY</span>
+  </header>
+
+  <div class="stage">
+    <video id="webcam" autoplay playsinline muted class="mirror"></video>
+    <canvas id="overlay" class="mirror"></canvas>
+    <div class="hud">
+      <div class="badge">
+        <div class="label">Reps</div>
+        <div class="value" id="repCount">0</div>
+      </div>
+      <div class="badge" style="text-align:right;">
+        <div class="label">Knee Angle</div>
+        <div class="value" id="angleVal">--°</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="startBtn">Start Camera</button>
+    <button id="switchBtn" class="secondary" disabled>Switch Cam</button>
+    <button id="resetBtn" class="secondary">Reset</button>
+  </div>
+  <div id="status">Loading MediaPipe Pose Landmarker...</div>
+
+  <script type="module">
+    import {
+      PoseLandmarker,
+      FilesetResolver,
+      DrawingUtils
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+    const video = document.getElementById("webcam");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const repEl = document.getElementById("repCount");
+    const angleEl = document.getElementById("angleVal");
+    const stateTag = document.getElementById("stateTag");
+    const startBtn = document.getElementById("startBtn");
+    const switchBtn = document.getElementById("switchBtn");
+    const resetBtn = document.getElementById("resetBtn");
+
+    let poseLandmarker = null;
+    let currentStream = null;
+    let facingMode = "user"; // "user" = front cam, "environment" = back cam
+    let running = false;
+    let lastVideoTime = -1;
+
+    // --- Rep Counter State Machine Config ---
+    const MIN_VISIBILITY = 0.6;
+    const EMA_ALPHA = 0.3;          // Smoothing factor (0.2–0.4 works well)
+    const DOWN_THRESHOLD = 100;     // Angle <= 100° enters DOWN state
+    const UP_THRESHOLD = 160;       // Angle >= 160° completes rep
+    const DEBOUNCE_FRAMES = 3;      // Consecutive frames required to confirm state
+
+    let smoothedAngle = null;
+    let stage = "UP";               // "UP" or "DOWN"
+    let reps = 0;
+    let downFrames = 0;
+    let upFrames = 0;
+
+    // 2D angle calculation at vertex B (A-B-C)
+    function calcAngle(a, b, c) {
+      const radians =
+        Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
+      let deg = Math.abs((radians * 180.0) / Math.PI);
+      if (deg > 180.0) deg = 360.0 - deg;
+      return deg;
+    }
+
+    async function initModel() {
+      try {
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+        poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+          baseOptions: {
+            modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+            delegate: "GPU"
+          },
+          runningMode: "VIDEO",
+          numPoses: 1
+        });
+        statusEl.textContent = "Model ready. Tap 'Start Camera'.";
+      } catch (err) {
+        statusEl.textContent = "Model load error: " + err.message;
+      }
+    }
+
+    async function startCamera() {
+      if (currentStream) {
+        currentStream.getTracks().forEach((t) => t.stop());
+      }
+      try {
+        currentStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false
+        });
+        video.srcObject = currentStream;
+        const isFront = facingMode === "user";
+        video.classList.toggle("mirror", isFront);
+        canvas.classList.toggle("mirror", isFront);
+
+        video.onloadedmetadata = () => {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          running = true;
+          switchBtn.disabled = false;
+          startBtn.textContent = "Camera Active";
+          statusEl.textContent = "Step back so your hip, knee & ankle are visible.";
+          requestAnimationFrame(predictLoop);
+        };
+      } catch (err) {
+        statusEl.textContent = "Camera error: " + err.message + " (Ensure HTTPS is used!)";
+      }
+    }
+
+    function updateRepLogic(angle) {
+      // EMA smoothing
+      smoothedAngle =
+        smoothedAngle === null
+          ? angle
+          : EMA_ALPHA * angle + (1 - EMA_ALPHA) * smoothedAngle;
+
+      angleEl.textContent = `${Math.round(smoothedAngle)}°`;
+
+      if (stage === "UP") {
+        if (smoothedAngle <= DOWN_THRESHOLD) {
+          downFrames++;
+          if (downFrames >= DEBOUNCE_FRAMES) {
+            stage = "DOWN";
+            downFrames = 0;
+            stateTag.textContent = "DOWN";
+            stateTag.style.color = "#facc15";
+          }
+        } else {
+          downFrames = 0;
+        }
+      } else if (stage === "DOWN") {
+        if (smoothedAngle >= UP_THRESHOLD) {
+          upFrames++;
+          if (upFrames >= DEBOUNCE_FRAMES) {
+            stage = "UP";
+            upFrames = 0;
+            reps++;
+            repEl.textContent = reps;
+            stateTag.textContent = "UP";
+            stateTag.style.color = "#4ade80";
+          }
+        } else {
+          upFrames = 0;
+        }
+      }
+    }
+
+    const drawingUtils = new DrawingUtils(ctx);
+
+    function predictLoop() {
+      if (!running) return;
+      if (poseLandmarker && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        const result = poseLandmarker.detectForVideo(video, performance.now());
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (result.landmarks && result.landmarks.length > 0) {
+          const lm = result.landmarks[0];
+
+          // Draw skeleton
+          drawingUtils.drawConnectors(lm, PoseLandmarker.POSE_CONNECTIONS, {
+            color: "#38bdf8",
+            lineWidth: 3
+          });
+          drawingUtils.drawLandmarks(lm, {
+            color: "#f8fafc",
+            radius: 4
+          });
+
+          // Pick the more visible side (Left: 23-25-27, Right: 24-26-28)
+          const leftVis = Math.min(lm[23].visibility, lm[25].visibility, lm[27].visibility);
+          const rightVis = Math.min(lm[24].visibility, lm[26].visibility, lm[28].visibility);
+
+          if (leftVis >= MIN_VISIBILITY || rightVis >= MIN_VISIBILITY) {
+            const [hip, knee, ankle] =
+              leftVis >= rightVis
+                ? [lm[23], lm[25], lm[27]]
+                : [lm[24], lm[26], lm[28]];
+            const rawAngle = calcAngle(hip, knee, ankle);
+            updateRepLogic(rawAngle);
+          } else {
+            angleEl.textContent = "--°";
+          }
+        }
+      }
+      requestAnimationFrame(predictLoop);
+    }
+
+    startBtn.addEventListener("click", startCamera);
+    switchBtn.addEventListener("click", () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      startCamera();
+    });
+    resetBtn.addEventListener("click", () => {
+      reps = 0;
+      stage = "UP";
+      smoothedAngle = null;
+      downFrames = 0;
+      upFrames = 0;
+      repEl.textContent = "0";
+      angleEl.textContent = "--°";
+      stateTag.textContent = "READY";
+      stateTag.style.color = "#4ade80";
+    });
+
+    initModel();
+  </script>
+</body>
+</html>
